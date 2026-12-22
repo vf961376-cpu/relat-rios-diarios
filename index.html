@@ -1,0 +1,297 @@
+<!DOCTYPE html>
+<html lang="pt-BR">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>Relatórios Diários - Registro de Horas</title>
+  <style>
+    :root {
+      --bg: #0f172a;
+      --card: #1e293b;
+      --text: #f8fafc;
+      --muted: #94a3b8;
+      --accent: #22c55e;
+      --accent-hover: #16a34a;
+      --warn: #f59e0b;
+      --border: #334155;
+    }
+    * { box-sizing: border-box; font-family: system-ui, -apple-system, sans-serif; }
+    body {
+      margin: 0;
+      background: var(--bg);
+      color: var(--text);
+      padding: 20px;
+      display: flex;
+      justify-content: center;
+    }
+    .container { width: 100%; max-width: 560px; }
+    .card {
+      background: var(--card);
+      border: 1px solid var(--border);
+      border-radius: 14px;
+      padding: 20px;
+      margin-bottom: 16px;
+    }
+    h1 { margin: 0 0 6px; font-size: 1.35rem; }
+    .sub { color: var(--muted); font-size: 0.9rem; margin: 0 0 16px; }
+    .status-bar {
+      display: flex;
+      justify-content: space-between;
+      align-items: center;
+      font-size: 0.85rem;
+      padding: 10px 12px;
+      border-radius: 10px;
+      background: #0f172a;
+      border: 1px solid var(--border);
+      margin-bottom: 16px;
+    }
+    label { display: block; font-size: 0.9rem; margin-bottom: 6px; color: #e2e8f0; }
+    input {
+      width: 100%;
+      padding: 12px;
+      border-radius: 10px;
+      border: 1px solid var(--border);
+      background: #0f172a;
+      color: var(--text);
+      font-size: 1rem;
+      margin-bottom: 14px;
+    }
+    .row-btns { display: flex; gap: 10px; flex-wrap: wrap; }
+    button {
+      flex: 1;
+      min-width: 140px;
+      padding: 12px 14px;
+      border: none;
+      border-radius: 10px;
+      font-weight: 600;
+      font-size: 0.95rem;
+      cursor: pointer;
+    }
+    .btn-primary { background: var(--accent); color: #052e16; }
+    .btn-primary:hover { background: var(--accent-hover); }
+    .btn-secondary { background: #334155; color: var(--text); }
+    .msg { margin-top: 12px; font-size: 0.9rem; min-height: 20px; }
+    .item {
+      border-top: 1px solid var(--border);
+      padding: 10px 0;
+      display: flex;
+      justify-content: space-between;
+      gap: 10px;
+      font-size: 0.88rem;
+    }
+    .item:first-child { border-top: none; }
+    .badge {
+      padding: 3px 8px;
+      border-radius: 999px;
+      font-size: 0.75rem;
+      font-weight: 700;
+      white-space: nowrap;
+      height: fit-content;
+    }
+    .ok { background: rgba(34, 197, 94, 0.2); color: #86efac; }
+    .pend { background: rgba(245, 158, 11, 0.2); color: #fcd34d; }
+    .muted { color: var(--muted); }
+  </style>
+</head>
+<body>
+  <div class="container">
+    <div class="card">
+      <h1>Relatórios Diários</h1>
+      <p class="sub">Salva automaticamente no Google Sheets com fila offline.</p>
+
+      <div class="status-bar">
+        <span id="netStatus">Verificando conexão...</span>
+        <span id="pendCount" class="muted">0 pendentes</span>
+      </div>
+
+      <form id="reportForm">
+        <label for="colaborador">COLABORADOR</label>
+        <input id="colaborador" name="colaborador" type="text" required placeholder="Ex.: Ana Silva" />
+
+        <label for="projeto">PROJETO</label>
+        <input id="projeto" name="projeto" type="text" required placeholder="Ex.: Reforma Galpão" />
+
+        <label for="horas">HORAS</label>
+        <input id="horas" name="horas" type="number" step="0.25" min="0.25" required placeholder="Ex.: 8" />
+
+        <div class="row-btns">
+          <button type="submit" class="btn-primary" id="submitBtn">Salvar Relatório</button>
+          <button type="button" class="btn-secondary" id="syncBtn">Reenviar pendentes</button>
+          <button type="button" class="btn-secondary" id="csvBtn">Exportar CSV</button>
+        </div>
+      </form>
+      <div class="msg" id="msg"></div>
+    </div>
+
+    <div class="card">
+      <h2 style="margin:0 0 10px;font-size:1.05rem;">Histórico local (backup)</h2>
+      <div id="history" class="muted">Nenhum relatório registrado ainda.</div>
+    </div>
+  </div>
+
+  <script>
+    const SCRIPT_URL = "https://script.google.com/macros/s/AKfycbxccGwunWwv04zOddJ8e-ZPQQYfJiiYanTxvliwHIXRZ_IZNB5eqQ0AMNH_BP1GOYWBjw/exec";
+    const STORAGE_KEY = "relatorios_diarios_fila_v1";
+
+    const form = document.getElementById("reportForm");
+    const msg = document.getElementById("msg");
+    const historyEl = document.getElementById("history");
+    const netStatus = document.getElementById("netStatus");
+    const pendCount = document.getElementById("pendCount");
+
+    function loadQueue() {
+      try {
+        return JSON.parse(localStorage.getItem(STORAGE_KEY) || "[]");
+      } catch {
+        return [];
+      }
+    }
+
+    function saveQueue(items) {
+      localStorage.setItem(STORAGE_KEY, JSON.stringify(items));
+      renderQueue();
+    }
+
+    function updateNetStatus() {
+      const online = navigator.onLine;
+      netStatus.textContent = online ? "● Online" : "○ Offline (salvando local)";
+      netStatus.style.color = online ? "#86efac" : "#fcd34d";
+    }
+
+    async function sendToSheets(record) {
+      await fetch(SCRIPT_URL, {
+        method: "POST",
+        mode: "no-cors",
+        headers: { "Content-Type": "text/plain;charset=utf-8" },
+        body: JSON.stringify({
+          colaborador: record.colaborador,
+          projeto: record.projeto,
+          horas: record.horas
+        })
+      });
+    }
+
+    async function syncPending() {
+      if (!navigator.onLine) {
+        msg.textContent = "Sem internet no momento. Os relatórios continuam salvos no aparelho.";
+        return;
+      }
+      const items = loadQueue();
+      const pending = items.filter(i => i.status === "pendente");
+      if (!pending.length) {
+        msg.textContent = "Não há relatórios pendentes.";
+        return;
+      }
+
+      msg.textContent = `Enviando ${pending.length} relatório(s)...`;
+      for (const item of pending) {
+        try {
+          await sendToSheets(item);
+          item.status = "enviado";
+          item.syncedAt = new Date().toISOString();
+        } catch {
+          item.status = "pendente";
+        }
+      }
+      saveQueue(items);
+      const stillPending = items.filter(i => i.status === "pendente").length;
+      msg.textContent = stillPending === 0
+        ? "Todos os relatórios pendentes foram enviados."
+        : `Enviados com ressalvas; restam ${stillPending} pendente(s).`;
+    }
+
+    function renderQueue() {
+      const items = loadQueue();
+      const pendingCount = items.filter(i => i.status === "pendente").length;
+      pendCount.textContent = `${pendingCount} pendente(s)`;
+
+      if (!items.length) {
+        historyEl.innerHTML = '<span class="muted">Nenhum relatório registrado ainda.</span>';
+        return;
+      }
+
+      historyEl.innerHTML = items
+        .slice()
+        .reverse()
+        .map(item => `
+          <div class="item">
+            <div>
+              <strong>${escapeHtml(item.colaborador)}</strong> — ${escapeHtml(item.projeto)}<br />
+              <span class="muted">${escapeHtml(String(item.horas))}h · ${new Date(item.createdAt).toLocaleString("pt-BR")}</span>
+            </div>
+            <span class="badge ${item.status === "enviado" ? "ok" : "pend"}">
+              ${item.status === "enviado" ? "Enviado" : "Pendente"}
+            </span>
+          </div>
+        `)
+        .join("");
+    }
+
+    function escapeHtml(str) {
+      return str.replace(/[&<>"']/g, m => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" }[m]));
+    }
+
+    form.addEventListener("submit", async (e) => {
+      e.preventDefault();
+      const record = {
+        id: crypto.randomUUID ? crypto.randomUUID() : String(Date.now()),
+        colaborador: document.getElementById("colaborador").value.trim(),
+        projeto: document.getElementById("projeto").value.trim(),
+        horas: document.getElementById("horas").value.trim(),
+        createdAt: new Date().toISOString(),
+        status: "pendente"
+      };
+
+      const items = loadQueue();
+      items.push(record);
+      saveQueue(items);
+
+      if (navigator.onLine) {
+        try {
+          await sendToSheets(record);
+          const updated = loadQueue().map(i => i.id === record.id ? { ...i, status: "enviado" } : i);
+          saveQueue(updated);
+          msg.textContent = "Relatório enviado para a planilha.";
+        } catch {
+          msg.textContent = "Salvo como pendente no aparelho. Use 'Reenviar pendentes'.";
+        }
+      } else {
+        msg.textContent = "Sem internet: salvo como pendente no aparelho.";
+      }
+
+      form.reset();
+      document.getElementById("colaborador").focus();
+    });
+
+    document.getElementById("syncBtn").addEventListener("click", syncPending);
+
+    document.getElementById("csvBtn").addEventListener("click", () => {
+      const items = loadQueue();
+      if (!items.length) {
+        msg.textContent = "Nada para exportar.";
+        return;
+      }
+      const header = "COLABORADOR;PROJETO;HORAS;DATA_LOCAL;STATUS";
+      const rows = items.map(i => [
+        i.colaborador,
+        i.projeto,
+        i.horas,
+        new Date(i.createdAt).toLocaleString("pt-BR"),
+        i.status
+      ].map(v => `"${String(v).replace(/"/g, '""')}"`).join(";"));
+      const blob = new Blob([[header, ...rows].join("\n")], { type: "text/csv;charset=utf-8;" });
+      const url = URL.createObjectURL(blob);
+      const a = document.createElement("a");
+      a.href = url;
+      a.download = "relatorios_backup.csv";
+      a.click();
+      URL.revokeObjectURL(url);
+    });
+
+    window.addEventListener("online", () => { updateNetStatus(); syncPending(); });
+    window.addEventListener("offline", updateNetStatus);
+    updateNetStatus();
+    renderQueue();
+  </script>
+</body>
+</html>
