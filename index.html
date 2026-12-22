@@ -1,1 +1,202 @@
-Https://script.google.com/macros/s/AKfycbwRVHJgxXcvv-8n5Wc6QYrvAua7bzJczsaqYdGXoirLTANVXiMIcdNWmUmFs4KeT3xdnA/exec
+<!DOCTYPE html>
+<html lang="pt-PT">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <meta name="apple-mobile-web-app-capable" content="yes" />
+  <meta name="apple-mobile-web-app-title" content="Relatórios Diários" />
+  <title>Relatórios Diários - Registro de Horas</title>
+  <style>
+    :root {
+      --bg: #0f172a;
+      --card: #1e293b;
+      --text: #f8fafc;
+      --muted: #94a3b8;
+      --accent: #22c55e;
+      --warn: #f59e0b;
+      --border: #334155;
+    }
+    * { box-sizing: border-box; font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif; }
+    body { margin: 0; padding: 16px; background: var(--bg); color: var(--text); }
+    .container { max-width: 520px; margin: 0 auto; }
+    .card { background: var(--card); border: 1px solid var(--border); border-radius: 14px; padding: 18px; margin-bottom: 14px; }
+    h1 { font-size: 1.25rem; margin: 0 0 6px; }
+    .status { font-size: 0.9rem; color: var(--muted); margin-bottom: 14px; }
+    label { display: block; font-size: 0.85rem; margin: 10px 0 4px; color: #cbd5e1; }
+    input, textarea, button { width: 100%; border-radius: 10px; border: 1px solid var(--border); padding: 11px 12px; font-size: 1rem; }
+    input, textarea { background: #0f172a; color: var(--text); }
+    textarea { min-height: 80px; resize: vertical; }
+    button { margin-top: 14px; background: var(--accent); color: #052e16; font-weight: 700; border: none; cursor: pointer; }
+    button.secondary { background: #334155; color: var(--text); margin-top: 8px; }
+    .msg { margin-top: 10px; font-size: 0.92rem; min-height: 20px; }
+    .item { border-top: 1px solid var(--border); padding: 10px 0; font-size: 0.9rem; }
+    .badge-ok { color: #4ade80; font-weight: 700; }
+    .badge-pend { color: var(--warn); font-weight: 700; }
+  </style>
+</head>
+<body>
+  <div class="container">
+    <div class="card">
+      <h1>Relatórios Diários</h1>
+      <div id="netStatus" class="status">A verificar ligação...</div>
+
+      <form id="reportForm">
+        <label for="colaborador">COLABORADOR</label>
+        <input id="colaborador" name="colaborador" type="text" required placeholder="Ex.: Victor" />
+
+        <label for="projeto">PROJETO</label>
+        <input id="projeto" name="projeto" type="text" required placeholder="Ex.: Manutenção / Campo" />
+
+        <label for="horas">HORAS</label>
+        <input id="horas" name="horas" type="number" step="0.5" min="0" required placeholder="Ex.: 8" />
+
+        <label for="observacoes">OBSERVAÇÕES</label>
+        <textarea id="observacoes" name="observacoes" placeholder="Resumo breve do trabalho"></textarea>
+
+        <button type="submit">Enviar relatório</button>
+      </form>
+
+      <button id="syncBtn" class="secondary" type="button">Reenviar pendentes</button>
+      <div id="feedback" class="msg"></div>
+    </div>
+
+    <div class="card">
+      <strong>Histórico local / fila offline</strong>
+      <div id="queueList"></div>
+    </div>
+  </div>
+
+  <script>
+    const SCRIPT_URL = "https://script.google.com/macros/s/AKfycbwRVHJgxXcvv-8n5Wc6QYrvAua7bzJczsaqYdGXoirLTANVXiMIcdNWmUmFs4KeT3xdnA/exec";
+    const STORAGE_KEY = "relatorios_diarios_fila_v1";
+
+    const form = document.getElementById("reportForm");
+    const feedback = document.getElementById("feedback");
+    const queueList = document.getElementById("queueList");
+    const netStatus = document.getElementById("netStatus");
+    const syncBtn = document.getElementById("syncBtn");
+
+    function loadQueue() {
+      try {
+        return JSON.parse(localStorage.getItem(STORAGE_KEY) || "[]");
+      } catch {
+        return [];
+      }
+    }
+
+    function saveQueue(items) {
+      localStorage.setItem(STORAGE_KEY, JSON.stringify(items));
+    }
+
+    function updateNetStatus() {
+      const online = navigator.onLine;
+      netStatus.textContent = online ? "Ligação: Online" : "Ligação: Offline (guarda localmente)";
+    }
+
+    function renderQueue() {
+      const items = loadQueue();
+      if (!items.length) {
+        queueList.innerHTML = '<div class="item" style="color:#94a3b8">Sem registos ainda.</div>';
+        return;
+      }
+      queueList.innerHTML = items.slice().reverse().map((item) => `
+        <div class="item">
+          <div><strong>${escapeHtml(item.colaborador)}</strong> — ${escapeHtml(item.projeto)} (${escapeHtml(item.horas)}h)</div>
+          <div style="color:#94a3b8;font-size:0.82rem">${escapeHtml(item.dataHora)}</div>
+          <div class="${item.status === "enviado" ? "badge-ok" : "badge-pend"}">
+            ${item.status === "enviado" ? "Enviado" : "Pendente"}
+          </div>
+        </div>
+      `).join("");
+    }
+
+    function escapeHtml(str) {
+      return String(str ?? "")
+        .replace(/&/g, "&amp;")
+        .replace(/</g, "&lt;")
+        .replace(/>/g, "&gt;")
+        .replace(/"/g, "&quot;");
+    }
+
+    async function postToSheet(payload) {
+      const body = new URLSearchParams(payload);
+      await fetch(SCRIPT_URL, {
+        method: "POST",
+        mode: "no-cors",
+        headers: { "Content-Type": "application/x-www-form-urlencoded;charset=UTF-8" },
+        body: body.toString()
+      });
+    }
+
+    async function syncPending() {
+      if (!navigator.onLine) {
+        feedback.textContent = "Sem internet para reenviar pendentes.";
+        return;
+      }
+      const items = loadQueue();
+      let sentCount = 0;
+
+      for (const item of items) {
+        if (item.status !== "enviado") {
+          try {
+            await postToSheet(item);
+            item.status = "enviado";
+            sentCount++;
+          } catch {
+            // Mantém pendente se falhar
+          }
+        }
+      }
+
+      saveQueue(items);
+      renderQueue();
+      feedback.textContent = sentCount > 0
+        ? `${sentCount} registo(s) reenviado(s). Confirme na aba Relatórios.`
+        : "Não havia pendentes para reenviar.";
+    }
+
+    form.addEventListener("submit", async (e) => {
+      e.preventDefault();
+
+      const record = {
+        id: String(Date.now()),
+        dataHora: new Date().toLocaleString("pt-PT"),
+        colaborador: form.colaborador.value.trim(),
+        projeto: form.projeto.value.trim(),
+        horas: form.horas.value.trim(),
+        observacoes: form.observacoes.value.trim(),
+        status: "pendente"
+      };
+
+      const items = loadQueue();
+      items.push(record);
+      saveQueue(items);
+      renderQueue();
+
+      if (!navigator.onLine) {
+        feedback.textContent = "Sem internet: guardado como pendente.";
+        form.reset();
+        return;
+      }
+
+      try {
+        await postToSheet(record);
+        record.status = "enviado";
+        saveQueue(loadQueue().map((x) => (x.id === record.id ? record : x)));
+        renderQueue();
+        feedback.textContent = "Enviado. Verifique a aba Relatórios na folha de cálculo.";
+        form.reset();
+      } catch {
+        feedback.textContent = "Falha no envio; ficou pendente na fila local.";
+      }
+    });
+
+    syncBtn.addEventListener("click", syncPending);
+    window.addEventListener("online", () => { updateNetStatus(); syncPending(); });
+    window.addEventListener("offline", updateNetStatus);
+
+    updateNetStatus();
+    renderQueue();
+  </script>
+</body>
+</html>
